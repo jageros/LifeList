@@ -3,6 +3,7 @@ import SwiftUI
 
 struct RootView: View {
     @Query(sort: \UserProfile.createdAt) private var profiles: [UserProfile]
+    @Query(sort: \Dream.createdAt, order: .reverse) private var dreams: [Dream]
     @State private var hasShownOnboardingThisLaunch = false
     @State private var dailyWelcomeDismissed = false
     @State private var dailyWelcomeSentence = DailyWelcomeCopy.randomSentence()
@@ -36,6 +37,13 @@ struct RootView: View {
             }
         }
         .tint(AppTheme.mint)
+        .task(id: widgetSyncToken) {
+            LifeListWidgetSnapshotSync.sync(profile: profiles.first, dreams: dreams)
+        }
+    }
+
+    private var widgetSyncToken: String {
+        LifeListWidgetSnapshotSync.syncToken(profile: profiles.first, dreams: dreams)
     }
 }
 

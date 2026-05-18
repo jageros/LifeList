@@ -20,14 +20,14 @@
 - 高光时刻记录。
 - 回望页年度概览与时间流。
 - SwiftData 本地持久化。
+- WidgetKit 小组件基础版。
 - 清新浅色渐变视觉系统。
 
 仍处于设计或后续实现阶段的能力：
 
-- WidgetKit 小组件。
 - iCloud/CloudKit 同步与备份配置。
 - 梦想照片、人生相册、分享卡片。
-- 年度回顾海报、锁屏小组件、Apple Watch 版本。
+- 年度回顾海报、锁屏小组件、可配置小组件、Apple Watch 版本。
 
 ## 技术栈
 
@@ -35,11 +35,14 @@
 | --- | --- |
 | UI | SwiftUI |
 | 数据持久化 | SwiftData |
+| 小组件 | WidgetKit + App Group 快照 |
 | 最低系统 | iOS 17.0 |
 | Swift 版本 | Swift 5 |
 | 架构风格 | 轻量 SwiftUI 状态 + 本地模型 |
 | 账号/服务端 | 无账号、无服务端 |
 | Bundle ID | `com.jager.LifeList` |
+| Widget Bundle ID | `com.jager.LifeList.LifeListWidgets` |
+| App Group | `group.com.jager.LifeList` |
 | License | MIT |
 
 设计文档见 [DESIGN.md](./DESIGN.md)。
@@ -52,7 +55,7 @@ LifeList/
 ├── LICENSE                   # MIT License
 ├── README.md                 # 项目代码说明
 ├── LifeList.xcodeproj        # Xcode 工程
-└── LifeList/
+├── LifeList/
     ├── LifeListApp.swift     # App 入口与 SwiftData modelContainer
     ├── RootView.swift        # 启动分流、日常欢迎页、主 Tab
     ├── Models.swift          # SwiftData 模型与业务枚举
@@ -64,7 +67,16 @@ LifeList/
     ├── DreamsView.swift      # 梦想清单、详情与编辑
     ├── LifeGridView.swift    # 人生网格与高光编辑
     ├── ReviewView.swift      # 回望页时间流
+    ├── WidgetSnapshotSync.swift # App 侧小组件快照同步
+    ├── LifeList.entitlements # App Group entitlements
     └── Assets.xcassets       # App 资源
+├── LifeListShared/
+│   └── WidgetSnapshot.swift  # App 与 Widget 共用的轻量快照
+└── LifeListWidgets/
+    ├── LifeListWidgetsBundle.swift # WidgetBundle 入口
+    ├── LifeListWidget.swift        # 小组件 timeline 与 UI
+    ├── LifeListWidgets.entitlements
+    └── Info.plist
 ```
 
 ## 启动流程
@@ -235,6 +247,56 @@ LifeMetricsCalculator.index(for: date, from: birthDate, unit: selectedUnit)
 
 年视图按年差计算，月视图按月差计算。
 
+## 小组件
+
+当前已经接入一个 WidgetKit Extension：`LifeListWidgets`。
+
+### 支持尺寸
+
+| 尺寸 | 内容 |
+| --- | --- |
+| Small | 生命进度百分比 + 一句轻提醒 |
+| Medium | 生命进度、预计剩余天数、今日提醒、聚焦梦想 |
+| Large | 今日提醒、生命进度、剩余天数/周末/春节/夏天、聚焦梦想 |
+
+### 数据流
+
+Widget 不直接读取 SwiftData。主 App 在 `RootView` 中监听 `UserProfile` 和 `Dream` 数据变化，然后通过 `WidgetSnapshotSync` 生成一份 `LifeListWidgetSnapshot`，写入 App Group 的 `UserDefaults`。
+
+```text
+SwiftData(UserProfile/Dream)
+        ↓
+WidgetSnapshotSync
+        ↓
+App Group UserDefaults(group.com.jager.LifeList)
+        ↓
+LifeListWidgets TimelineProvider
+        ↓
+Small / Medium / Large Widget UI
+```
+
+这样做的好处是：
+
+- Widget 端启动轻，不需要打开 SwiftData 容器。
+- 主 App 数据变化后会调用 `WidgetCenter.reloadTimelines`。
+- Widget 自己会在每天零点后刷新一次快照中的日期类统计。
+- 没有完成 onboarding 时，Widget 展示温柔的空状态。
+
+### App Group
+
+App 和 Widget 共用：
+
+```text
+group.com.jager.LifeList
+```
+
+对应 entitlements 文件：
+
+- `LifeList/LifeList.entitlements`
+- `LifeListWidgets/LifeListWidgets.entitlements`
+
+真机运行时，需要在 Apple Developer 账号中确保该 App Group 可用；模拟器构建可以先用本地签名或关闭签名进行编译验证。
+
 ## 页面说明
 
 ### 今日页
@@ -361,6 +423,7 @@ xcodebuild \
   -project LifeList.xcodeproj \
   -scheme LifeList \
   -destination 'generic/platform=iOS Simulator' \
+  CODE_SIGNING_ALLOWED=NO \
   build
 ```
 
@@ -407,6 +470,8 @@ xcrun simctl uninstall "$SIMULATOR_ID" com.jager.LifeList
 5. 修改生日或预估旅程长度，确认今日页与人生网格同步更新。
 6. 添加一个梦想，新增步骤，标记完成，确认回望页出现记录。
 7. 添加一个高光时刻，确认人生网格和回望页都能展示。
+8. 在模拟器或真机添加“余生清单”小组件，确认 Small/Medium/Large 三种尺寸都能展示。
+9. 修改人生刻度或新增梦想后，回到桌面确认小组件在刷新后展示新数据。
 
 ## 开发约定
 
@@ -435,9 +500,11 @@ SwiftData 本地旧数据可能仍在设备里。先重装 App，再确认是否
 
 当前代码使用 SwiftData 本地容器，没有看到显式 CloudKit container 或 entitlements 配置。iCloud/CloudKit 是产品设计目标，需要后续接入。
 
-### 小组件在哪里
+### 小组件如何更新数据
 
-WidgetKit 小组件目前还没有 target。`DESIGN.md` 已定义小组件方向，后续需要新增 Widget Extension。
+App 会在启动、进入主界面、人生刻度变化、梦想变化时写入共享快照，并调用 `WidgetCenter.reloadTimelines`。Widget 端读取 App Group 里的快照，并会在每天零点后刷新日期类统计。
+
+如果桌面小组件仍显示旧数据，可以先打开一次 App；真机上还需要确认 `group.com.jager.LifeList` 已在 Apple Developer 账号中配置。
 
 ### 为什么没有周视图
 
@@ -448,10 +515,10 @@ WidgetKit 小组件目前还没有 target。`DESIGN.md` 已定义小组件方向
 建议后续优先级：
 
 1. 增加 XCTest target，覆盖 `LifeMetricsCalculator` 和核心模型行为。
-2. 接入 Widget Extension，先做生命进度与今日提醒小组件。
-3. 配置 SwiftData + CloudKit 同步与 iCloud entitlements。
-4. 为梦想和高光时刻增加照片字段与相册视图。
-5. 增加年度回顾与分享卡片。
+2. 配置 SwiftData + CloudKit 同步与 iCloud entitlements。
+3. 为梦想和高光时刻增加照片字段与相册视图。
+4. 增加年度回顾与分享卡片。
+5. 增加可配置 Widget、锁屏 Widget 和 App Intent 快捷动作。
 6. 增强动态字体、小屏和深色模式适配验证。
 
 ## License
